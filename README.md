@@ -14,6 +14,9 @@
   - **游戏压制名单**：仅进入游戏模式时施加 `BelowNormal` 优先级 + Windows 11 效率模式（`EcoQoS`），退出游戏模式自动恢复
   - **日常压制名单**：只要门户运行（含托盘后台）即持续保持压制，定期捕获新生成的子进程并补压，退出游戏模式不解除
   - **直觉操作**：左栏支持实时搜索与系统关键进程保护，左右框均支持 **右键 / 双击 / 中间箭头** 秒速移动，所有偏好自动实时保存到 `config.json`
+- **多套原生风格主题（即时切换）**
+  - 内置 5 套精选配色：**曜石深黑（Obsidian）**、**晨光浅白（Daylight）**、**极光深蓝（Nord）**、**赛博霓虹（Cyber）**、**暖沙护眼（Paper）**
+  - 联动 Windows 11 原生标题栏深浅色与边框色（`DwmSetWindowAttribute`），工具提示、下拉菜单与滚动条全套自适应
 - **内置内核级深度内存清理（原生替代 Mem Reduct）**
   - 直接调用 `NtSetSystemInformation`（`SystemFileCacheInformation` + `SystemMemoryListInformation` 清空工作集、修改页、普通及低优先级备用列表）
   - 普通权限运行时按需拉起一次性无窗口提权助手（`--clean-only`），也可一键切换管理员模式免 UAC 弹窗
@@ -45,7 +48,8 @@ GameModeApp/
 │   ├── ProcessThrottler.cs     # BelowNormal + Win11 EcoQoS 压制与恢复
 │   ├── NativeMemoryCleaner.cs  # Windows NT 内核级内存清理
 │   └── PortalEngine.cs         # 心跳调度、功耗回差状态机与名单管理
-├── NativeWindowHelper.cs       # Win11 DWM 深色标题栏/圆角 + 纯矢量托盘图标生成
+├── NativeWindowHelper.cs       # Win11 DWM 主题标题栏/圆角 + 纯矢量托盘图标生成
+├── ThemeManager.cs             # 5 套深浅主题动态配色引擎（DynamicResource + DWM 联动）
 ├── Win32TrayIcon.cs            # 纯 Win32 Shell_NotifyIconW 托盘宿主
 ├── App.xaml / App.xaml.cs      # 单实例控制、--clean-only 无头提权入口、托盘生命周期
 └── MainWindow.xaml / .cs       # Win11 Fluent Dark 响应式双栏 UI

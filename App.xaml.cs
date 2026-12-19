@@ -67,6 +67,7 @@ public partial class App : Application
         }, null, -1, false);
 
         _engine = new PortalEngine();
+        ThemeManager.Apply(_engine.Config.Theme);
         _engine.TelemetryUpdated += OnEngineTelemetry;
         _engine.StatusNotification += OnEngineNotification;
 

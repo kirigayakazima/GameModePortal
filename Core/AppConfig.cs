@@ -5,6 +5,7 @@ namespace GameModePortal.Core;
 
 public sealed class AppConfig
 {
+    public string Theme { get; set; } = "Obsidian";
     public string GamePlanName { get; set; } = "高性能";
     public string NormalPlanName { get; set; } = "平衡";
     public bool CleanMemoryOnManual { get; set; } = true;
@@ -34,6 +35,7 @@ public sealed class AppConfig
                 var cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(ConfigFilePath));
                 if (cfg != null)
                 {
+                    if (string.IsNullOrWhiteSpace(cfg.Theme)) cfg.Theme = "Obsidian";
                     cfg.ThrottleList = cfg.ThrottleList
                         .Where(x => !string.IsNullOrWhiteSpace(x))
                         .Select(x => x.Trim())

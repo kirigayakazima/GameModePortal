@@ -39,24 +39,19 @@ internal static class NativeWindowHelper
         public IntPtr hbmColor;
     }
 
-    public static void ApplyWin11DarkChrome(Window window)
+    public static void ApplyWin11ThemeChrome(Window window, bool isDark, int captionColorRef, int borderColorRef)
     {
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero) return;
 
-        int dark = 1;
+        int dark = isDark ? 1 : 0;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
 
         int round = DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
 
-        // Seamless obsidian caption color (#11141B in COLORREF 0x00BBGGRR)
-        int captionColor = 0x001B1411;
-        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
-
-        // Subtle dark border (#2A3142)
-        int borderColor = 0x0042312A;
-        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref captionColorRef, sizeof(int));
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColorRef, sizeof(int));
     }
 
     /// <summary>

@@ -5,32 +5,22 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GameModePortal.Core;
-using Brush = System.Windows.Media.Brush;
-using Color = System.Windows.Media.Color;
 
 namespace GameModePortal;
 
 public sealed class LeftItemVm
 {
-    private static readonly Brush AmberBg = Freeze(new SolidColorBrush(Color.FromArgb(0x38, 0xF0, 0xB4, 0x4C)));
-    private static readonly Brush BlueBg  = Freeze(new SolidColorBrush(Color.FromArgb(0x28, 0x4F, 0x8C, 0xFF)));
-    private static readonly Brush AmberFg = Freeze(new SolidColorBrush(Color.FromRgb(0xF5, 0xC4, 0x69)));
-    private static readonly Brush BlueFg  = Freeze(new SolidColorBrush(Color.FromRgb(0x88, 0xB4, 0xFF)));
-
-    private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
-
     public required string Name { get; init; }
     public required int Count { get; init; }
     public required int VramMb { get; init; }
     public required int RamMb { get; init; }
+    public required Brush VramBadgeBg { get; init; }
+    public required Brush VramBadgeFg { get; init; }
 
     public string CountBadge => Count > 1 ? $"×{Count}" : "";
     public string VramText => $"显存 {VramMb} MB";
     public string RamText => $"{RamMb} MB";
     public Visibility VramVis => VramMb > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-    public Brush VramBadgeBg => VramMb >= 250 ? AmberBg : BlueBg;
-    public Brush VramBadgeFg => VramMb >= 250 ? AmberFg : BlueFg;
 }
 
 public sealed class RightItemVm
@@ -43,15 +33,6 @@ public sealed class RightItemVm
 
 public partial class MainWindow : Window
 {
-    private static readonly Brush BadgeGameBg = Freeze(new SolidColorBrush(Color.FromArgb(0x33, 0x28, 0xC0, 0x7C)));
-    private static readonly Brush BadgeNormBg = Freeze(new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)));
-    private static readonly Brush BtnRestoreBg = Freeze(new SolidColorBrush(Color.FromRgb(0x36, 0x3E, 0x52)));
-    private static readonly Brush BtnDarkFg = Freeze(new SolidColorBrush(Color.FromRgb(0x0B, 0x19, 0x12)));
-    private static readonly Brush RightRunBg = Freeze(new SolidColorBrush(Color.FromArgb(0x28, 0x4F, 0x8C, 0xFF)));
-    private static readonly Brush RightRunFg = Freeze(new SolidColorBrush(Color.FromRgb(0x88, 0xB4, 0xFF)));
-    private static readonly Brush RightOffBg = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)));
-    private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
-
     private readonly PortalEngine _engine;
     private readonly Action _hideToTray;
     private readonly Action _exitApp;
@@ -76,7 +57,7 @@ public partial class MainWindow : Window
 
         Icon = NativeWindowHelper.CreateWindowIconSource();
 
-        SourceInitialized += (_, _) => NativeWindowHelper.ApplyWin11DarkChrome(this);
+        SourceInitialized += (_, _) => ThemeManager.Apply(_engine.Config.Theme, this);
         Loaded += OnLoaded;
         Closing += OnWindowClosing;
         SizeChanged += (_, _) =>
@@ -92,8 +73,8 @@ public partial class MainWindow : Window
     {
         LoadConfigIntoControls();
         UpdateRightTabVisuals();
-        bool isAdmin = NativeMemoryCleaner.IsElevated();
-        if (isAdmin)
+
+        if (NativeMemoryCleaner.IsElevated())
         {
             BtnElevate.Visibility = Visibility.Collapsed;
             TxtSubtitle.Text = "管理员模式 · 内核深度清理免弹窗 · 0 MB 显存";
@@ -102,6 +83,7 @@ public partial class MainWindow : Window
         {
             TxtSubtitle.Text = "直连 NVML / D3DKMT · 内置内核内存清理 · 0 MB 显存";
         }
+
         _engine.TelemetryUpdated += OnTelemetryUpdated;
         _engine.StatusNotification += OnStatusNotification;
 
@@ -109,7 +91,6 @@ public partial class MainWindow : Window
         await RefreshProcessesAsync();
         _procTimer.Start();
 
-        // Trim initial startup working set once layout settles
         _ = Task.Run(async () =>
         {
             await Task.Delay(1200);
@@ -135,6 +116,9 @@ public partial class MainWindow : Window
         _suppressConfigEvents = true;
         try
         {
+            CmbTheme.ItemsSource = ThemeManager.Themes;
+            CmbTheme.SelectedValue = ThemeManager.NormalizeKey(_engine.Config.Theme);
+
             var plans = PowerPlanService.GetAllPlans();
             var names = plans.Select(p => p.Name).ToList();
             CmbGamePlan.ItemsSource = names;
@@ -154,6 +138,26 @@ public partial class MainWindow : Window
         {
             _suppressConfigEvents = false;
         }
+    }
+
+    private void CmbTheme_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressConfigEvents) return;
+        if (CmbTheme.SelectedValue is not string key) return;
+
+        _engine.Config.Theme = key;
+        _engine.Config.Save();
+        ThemeManager.Apply(key, this);
+
+        // Force live rebind of theme-tinted badges & rows
+        UpdateRightTabVisuals();
+        _lastLeftSig = "";
+        _lastRightSig = "";
+        RenderShuttleLists();
+        if (_lastFrame.HasValue) ApplyTelemetry(_lastFrame.Value);
+
+        var display = ThemeManager.Themes.FirstOrDefault(t => t.Key == key)?.DisplayName ?? key;
+        ShowToast($"已切换主题：{display}", isPositive: true);
     }
 
     private void SyncAutoLabels()
@@ -193,44 +197,39 @@ public partial class MainWindow : Window
     private void ApplyTelemetry(TelemetryFrame f)
     {
         _lastFrame = f;
-        // Mode badge & primary toggle CTA
+
         if (f.InGameMode)
         {
-            ModeBadge.Background = BadgeGameBg;
-            ModeDot.Fill = (Brush)FindResource("AccentGreen");
+            ModeBadge.Background = ThemeManager.GetBrush("BadgeGameBg");
+            ModeDot.Fill = ThemeManager.GetBrush("AccentGreen");
             ModeBadgeText.Text = $"游戏模式 · {f.ModeReason}";
             BtnToggleMode.Content = "恢复日常模式";
-            BtnToggleMode.Background = BtnRestoreBg;
-            BtnToggleMode.Foreground = (Brush)FindResource("TextPrimary");
+            BtnToggleMode.Background = ThemeManager.GetBrush("BtnRestoreBg");
+            BtnToggleMode.Foreground = ThemeManager.GetBrush("TextPrimary");
         }
         else
         {
-            ModeBadge.Background = BadgeNormBg;
-            ModeDot.Fill = (Brush)FindResource("TextSecondary");
+            ModeBadge.Background = ThemeManager.GetBrush("BadgeNormBg");
+            ModeDot.Fill = ThemeManager.GetBrush("TextSecondary");
             ModeBadgeText.Text = "日常模式";
             BtnToggleMode.Content = "开启游戏模式";
-            BtnToggleMode.Background = (Brush)FindResource("AccentGreen");
-            BtnToggleMode.Foreground = BtnDarkFg;
+            BtnToggleMode.Background = ThemeManager.GetBrush("AccentGreen");
+            BtnToggleMode.Foreground = ThemeManager.GetBrush("PrimaryBtnFg");
         }
 
-        // GPU VRAM Card
         if (f.Gpu.Available)
         {
             TxtGpuName.Text = $"{f.Gpu.Name} 显存";
             TxtVramMain.Text = $"{f.Gpu.UsedMb:N0} / {f.Gpu.TotalMb:N0} MiB";
             TxtVramFree.Text = $"剩 {f.Gpu.FreeMb:N0} MiB";
             var vramColor = f.Gpu.FreeMb < 1500
-                ? (Brush)FindResource("AccentRed")
+                ? ThemeManager.GetBrush("AccentRed")
                 : f.Gpu.FreeMb < 5000
-                    ? (Brush)FindResource("AccentAmber")
-                    : (Brush)FindResource("AccentGreen");
+                    ? ThemeManager.GetBrush("AccentAmber")
+                    : ThemeManager.GetBrush("AccentGreen");
             TxtVramFree.Foreground = vramColor;
             BarVram.Background = vramColor;
-            double vramPct = f.Gpu.TotalMb > 0 ? Math.Clamp((double)f.Gpu.UsedMb / f.Gpu.TotalMb, 0, 1) : 0;
-            if (BarVram.Parent is FrameworkElement vParent && vParent.ActualWidth > 0)
-                BarVram.Width = vParent.ActualWidth * vramPct;
 
-            // GPU Power Card
             TxtGpuWatts.Text = $"{f.Gpu.Watts:F1} W";
             TxtGpuUtilTemp.Text = $"{f.Gpu.UtilPercent}% · {f.Gpu.TempC}°C";
         }
@@ -245,12 +244,8 @@ public partial class MainWindow : Window
         TxtAutoStatus.Text = f.AutoStatusText;
         TxtActivePlan.Text = $"当前：{f.ActivePowerPlan}";
 
-        // RAM Card
         TxtRamMain.Text = $"{f.Ram.UsedGb:F1} / {f.Ram.TotalGb:F1} GB";
         TxtRamFree.Text = $"可用 {f.Ram.FreeGb:F1} GB";
-        double ramPct = Math.Clamp(f.Ram.UsedPercent / 100.0, 0, 1);
-        if (BarRam.Parent is FrameworkElement rParent && rParent.ActualWidth > 0)
-            BarRam.Width = rParent.ActualWidth * ramPct;
 
         TxtThrottledSummary.Text = $"已压制 {f.ThrottledCount} 个实例";
         UpdateProgressBars(f);
@@ -268,10 +263,10 @@ public partial class MainWindow : Window
             double wattsPct = Math.Clamp(f.Gpu.Watts / 100.0, 0, 1);
             BarWatts.Width = wParent.ActualWidth * wattsPct;
             BarWatts.Background = f.Gpu.Watts >= _engine.Config.EnterWatts
-                ? (Brush)FindResource("AccentGreen")
+                ? ThemeManager.GetBrush("AccentGreen")
                 : f.Gpu.Watts >= 22
-                    ? (Brush)FindResource("AccentAmber")
-                    : (Brush)FindResource("AccentBlue");
+                    ? ThemeManager.GetBrush("AccentAmber")
+                    : ThemeManager.GetBrush("AccentBlue");
         }
         if (BarRam.Parent is FrameworkElement rParent && rParent.ActualWidth > 0)
         {
@@ -306,6 +301,11 @@ public partial class MainWindow : Window
         var allListedSet = new HashSet<string>(_engine.Config.ThrottleList, StringComparer.OrdinalIgnoreCase);
         foreach (var d in _engine.Config.DailyThrottleList) allListedSet.Add(d);
 
+        var vHighBg = ThemeManager.GetBrush("VramHighBg");
+        var vHighFg = ThemeManager.GetBrush("VramHighFg");
+        var vLowBg = ThemeManager.GetBrush("VramLowBg");
+        var vLowFg = ThemeManager.GetBrush("VramLowFg");
+
         var leftItems = _latestProcesses
             .Where(p => !allListedSet.Contains(p.Name))
             .Where(p => string.IsNullOrEmpty(filter) || p.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
@@ -314,11 +314,13 @@ public partial class MainWindow : Window
                 Name = p.Name,
                 Count = p.InstanceCount,
                 VramMb = p.VramMb,
-                RamMb = p.RamMb
+                RamMb = p.RamMb,
+                VramBadgeBg = p.VramMb >= 250 ? vHighBg : vLowBg,
+                VramBadgeFg = p.VramMb >= 250 ? vHighFg : vLowFg
             })
             .ToList();
 
-        string leftSig = string.Join('|', leftItems.Select(x => $"{x.Name}:{x.Count}:{x.VramMb}:{x.RamMb / 4}"));
+        string leftSig = $"{_engine.Config.Theme}#" + string.Join('|', leftItems.Select(x => $"{x.Name}:{x.Count}:{x.VramMb}:{x.RamMb / 4}"));
         if (leftSig != _lastLeftSig)
         {
             _lastLeftSig = leftSig;
@@ -334,6 +336,14 @@ public partial class MainWindow : Window
         var activeList = _rightTabDaily ? _engine.Config.DailyThrottleList : _engine.Config.ThrottleList;
         var procLookup = _latestProcesses.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
         var rightItems = new List<RightItemVm>();
+
+        var badgeGameBg = ThemeManager.GetBrush("BadgeGameBg");
+        var accentGreen = ThemeManager.GetBrush("AccentGreen");
+        var rightRunBg = ThemeManager.GetBrush("RightRunBg");
+        var rightRunFg = ThemeManager.GetBrush("RightRunFg");
+        var rightOffBg = ThemeManager.GetBrush("RightOffBg");
+        var textMuted = ThemeManager.GetBrush("TextMuted");
+
         foreach (var name in activeList)
         {
             int count = 0;
@@ -356,8 +366,8 @@ public partial class MainWindow : Window
                 {
                     Name = name,
                     StatusText = _rightTabDaily ? $"● 日常压制中 ×{count}" : $"● 已压制 ×{count}",
-                    StatusBg = _rightTabDaily ? RightRunBg : BadgeGameBg,
-                    StatusFg = _rightTabDaily ? RightRunFg : (Brush)FindResource("AccentGreen")
+                    StatusBg = _rightTabDaily ? rightRunBg : badgeGameBg,
+                    StatusFg = _rightTabDaily ? rightRunFg : accentGreen
                 });
             }
             else if (count > 0)
@@ -366,8 +376,8 @@ public partial class MainWindow : Window
                 {
                     Name = name,
                     StatusText = $"● 运行中 ×{count}",
-                    StatusBg = RightRunBg,
-                    StatusFg = RightRunFg
+                    StatusBg = rightRunBg,
+                    StatusFg = rightRunFg
                 });
             }
             else
@@ -376,13 +386,13 @@ public partial class MainWindow : Window
                 {
                     Name = name,
                     StatusText = "○ 未运行",
-                    StatusBg = RightOffBg,
-                    StatusFg = (Brush)FindResource("TextMuted")
+                    StatusBg = rightOffBg,
+                    StatusFg = textMuted
                 });
             }
         }
 
-        string rightSig = $"{_rightTabDaily}#" + string.Join('|', rightItems.Select(x => $"{x.Name}:{x.StatusText}"));
+        string rightSig = $"{_engine.Config.Theme}#{_rightTabDaily}#" + string.Join('|', rightItems.Select(x => $"{x.Name}:{x.StatusText}"));
         if (rightSig != _lastRightSig)
         {
             _lastRightSig = rightSig;
@@ -396,8 +406,8 @@ public partial class MainWindow : Window
     {
         TxtToast.Text = msg;
         TxtToast.Foreground = isPositive
-            ? (Brush)FindResource("AccentGreen")
-            : (Brush)FindResource("AccentAmber");
+            ? ThemeManager.GetBrush("AccentGreen")
+            : ThemeManager.GetBrush("AccentAmber");
     }
 
     // ---- Primary Actions ----
@@ -488,18 +498,18 @@ public partial class MainWindow : Window
         if (_rightTabDaily)
         {
             BtnTabGame.Background = Brushes.Transparent;
-            TxtTabGame.Foreground = (Brush)FindResource("TextSecondary");
-            BtnTabDaily.Background = RightRunBg;
-            TxtTabDaily.Foreground = (Brush)FindResource("TextPrimary");
+            TxtTabGame.Foreground = ThemeManager.GetBrush("TextSecondary");
+            BtnTabDaily.Background = ThemeManager.GetBrush("RightRunBg");
+            TxtTabDaily.Foreground = ThemeManager.GetBrush("TextPrimary");
             TxtRightDesc.Text = "常驻压制：只要门户运行即始终保持低优先级 + 效率模式（退出游戏不解除）";
             TxtLeftHint.Text = "右键 / 双击 → 日常压制";
         }
         else
         {
-            BtnTabGame.Background = BadgeGameBg;
-            TxtTabGame.Foreground = (Brush)FindResource("TextPrimary");
+            BtnTabGame.Background = ThemeManager.GetBrush("BadgeGameBg");
+            TxtTabGame.Foreground = ThemeManager.GetBrush("TextPrimary");
             BtnTabDaily.Background = Brushes.Transparent;
-            TxtTabDaily.Foreground = (Brush)FindResource("TextSecondary");
+            TxtTabDaily.Foreground = ThemeManager.GetBrush("TextSecondary");
             TxtRightDesc.Text = "仅进入游戏模式时压制（低优先级 + Win11 效率模式），恢复日常自动解除";
             TxtLeftHint.Text = "右键 / 双击 → 游戏压制";
         }
@@ -601,7 +611,7 @@ public partial class MainWindow : Window
         }
 
         string detail = item.VramMb > 0 ? $"\n预计释放独显显存约 {item.VramMb} MB。" : "";
-        var res = System.Windows.MessageBox.Show(
+        var res = MessageBox.Show(
             $"确定要关闭所有 [{item.Name}] 进程（共 {item.Count} 个实例）吗？{detail}",
             "确认关闭进程",
             MessageBoxButton.YesNo,
