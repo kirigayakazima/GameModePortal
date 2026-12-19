@@ -57,6 +57,7 @@ public sealed class NvmlMonitor : IDisposable
     private readonly bool _initialized;
     private readonly IntPtr _device;
     private readonly string _gpuName = "NVIDIA GPU";
+    private readonly object _lock = new();
     private bool _disposed;
 
     public NvmlMonitor()
@@ -85,42 +86,48 @@ public sealed class NvmlMonitor : IDisposable
 
     public GpuSnapshot Sample()
     {
-        if (!_initialized || _disposed)
-            return new GpuSnapshot(false, "GPU 不可用", 0, 0, 0, 0, 0, 0);
-
-        try
+        lock (_lock)
         {
-            nvmlDeviceGetMemoryInfo(_device, out var mem);
-            nvmlDeviceGetPowerUsage(_device, out var mw);
-            nvmlDeviceGetTemperature(_device, 0, out var temp);
-            nvmlDeviceGetUtilizationRates(_device, out var util);
+            if (!_initialized || _disposed)
+                return new GpuSnapshot(false, "GPU 不可用", 0, 0, 0, 0, 0, 0);
 
-            int usedMb = (int)(mem.Used / 1048576UL);
-            int totalMb = (int)(mem.Total / 1048576UL);
-            int freeMb = Math.Max(0, totalMb - usedMb);
-            return new GpuSnapshot(
-                true,
-                _gpuName,
-                usedMb,
-                totalMb,
-                freeMb,
-                Math.Round(mw / 1000.0, 1),
-                (int)util.Gpu,
-                (int)temp);
-        }
-        catch
-        {
-            return new GpuSnapshot(false, _gpuName, 0, 0, 0, 0, 0, 0);
+            try
+            {
+                nvmlDeviceGetMemoryInfo(_device, out var mem);
+                nvmlDeviceGetPowerUsage(_device, out var mw);
+                nvmlDeviceGetTemperature(_device, 0, out var temp);
+                nvmlDeviceGetUtilizationRates(_device, out var util);
+
+                int usedMb = (int)(mem.Used / 1048576UL);
+                int totalMb = (int)(mem.Total / 1048576UL);
+                int freeMb = Math.Max(0, totalMb - usedMb);
+                return new GpuSnapshot(
+                    true,
+                    _gpuName,
+                    usedMb,
+                    totalMb,
+                    freeMb,
+                    Math.Round(mw / 1000.0, 1),
+                    (int)util.Gpu,
+                    (int)temp);
+            }
+            catch
+            {
+                return new GpuSnapshot(false, _gpuName, 0, 0, 0, 0, 0, 0);
+            }
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        if (_initialized)
+        lock (_lock)
         {
-            try { nvmlShutdown(); } catch { }
+            if (_disposed) return;
+            _disposed = true;
+            if (_initialized)
+            {
+                try { nvmlShutdown(); } catch { }
+            }
         }
     }
 }

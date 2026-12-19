@@ -72,12 +72,9 @@
                         ToolTip="内置内核级内存清理（工作集 + 系统文件缓存 + 修改列表 + 备用列表），完全替代 Mem Reduct"
                         Click="BtnCleanMem_Click"/>
                 <Button x:Name="BtnElevate" Style="{StaticResource FluentButton}"
-                        Content="管理员模式" Margin="0,0,8,0" Padding="11,7"
+                        Content="管理员模式" Padding="11,7"
                         ToolTip="以管理员权限重启，之后深度清理免弹窗，且可压制提权后台进程"
                         Click="BtnElevate_Click"/>
-                <Button x:Name="BtnHideTray" Style="{StaticResource FluentButton}"
-                        Content="托盘后台" ToolTip="彻底释放窗口（0 MB 显存），在托盘继续守护自动压制与功耗检测"
-                        Click="BtnHideTray_Click"/>
             </StackPanel>
         </Grid>
 
@@ -444,7 +441,7 @@
         <Border Grid.Row="4" Background="{DynamicResource CardBgSubtle}" BorderBrush="{DynamicResource CardBorder}"
                 BorderThickness="1" CornerRadius="8" Padding="12,6">
             <Grid>
-                <TextBlock x:Name="TxtToast" Text="就绪 · 所有偏好自动保存；点右上角 × 彻底退出零残留，点「托盘后台」释放全部显存。"
+                <TextBlock x:Name="TxtToast" Text="就绪 · 所有偏好自动保存；点右上角 × 退到托盘后台（0 显存），右键托盘图标可彻底退出。"
                            FontSize="12" Foreground="{DynamicResource TextSecondary}"
                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                 <TextBlock x:Name="TxtThrottledSummary" Text="已压制 0 实例" FontSize="11.5"

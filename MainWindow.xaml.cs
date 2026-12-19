@@ -34,7 +34,6 @@ public sealed class RightItemVm
 public partial class MainWindow : Window
 {
     private readonly PortalEngine _engine;
-    private readonly Action _hideToTray;
     private readonly Action _exitApp;
     private readonly DispatcherTimer _procTimer;
 
@@ -46,13 +45,10 @@ public partial class MainWindow : Window
     private bool _suppressConfigEvents = true;
     private bool _isRefreshingProcs;
 
-    public bool AllowCloseWithoutExit { get; set; }
-
-    public MainWindow(PortalEngine engine, Action hideToTray, Action exitApp)
+    public MainWindow(PortalEngine engine, Action exitApp)
     {
         InitializeComponent();
         _engine = engine;
-        _hideToTray = hideToTray;
         _exitApp = exitApp;
 
         Icon = NativeWindowHelper.CreateWindowIconSource();
@@ -100,15 +96,10 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        // Never call Close() re-entrantly here; App.OnMainWindowClosed handles staying in tray cleanly.
         _procTimer.Stop();
         _engine.TelemetryUpdated -= OnTelemetryUpdated;
         _engine.StatusNotification -= OnStatusNotification;
-
-        if (!AllowCloseWithoutExit)
-        {
-            e.Cancel = true;
-            _exitApp();
-        }
     }
 
     private void LoadConfigIntoControls()
@@ -467,8 +458,6 @@ public partial class MainWindow : Window
             ShowToast("已取消管理员提权", isPositive: false);
         }
     }
-
-    private void BtnHideTray_Click(object sender, RoutedEventArgs e) => _hideToTray();
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e)
     {

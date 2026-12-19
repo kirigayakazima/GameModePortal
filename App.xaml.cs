@@ -16,11 +16,12 @@ public partial class App : Application
     private PortalEngine? _engine;
     private Win32TrayIcon? _trayIcon;
     private MainWindow? _mainWindow;
+    private bool _shownTrayHintOnce;
     private bool _isExiting;
 
     static App()
     {
-        // Set SoftwareOnly BEFORE Application initializes wpfgfx/D3D9 (avoids loading 135MB NVIDIA D3D9/shader compiler!)
+        // Set SoftwareOnly BEFORE Application initializes wpfgfx/D3D9 (0 MB GPU VRAM!)
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
     }
 
@@ -41,7 +42,6 @@ public partial class App : Application
         bool hasMutex = false;
         try
         {
-            // Wait briefly in case we are handing off during RestartAsAdmin
             hasMutex = _mutex.WaitOne(e.Args.Contains("--elevate-handoff") ? 3000 : 0);
         }
         catch (AbandonedMutexException)
@@ -73,14 +73,17 @@ public partial class App : Application
 
         ShowMainWindow();
 
-        // Create Win32 tray host after MainWindow so MainWindow stays the primary HWND
+        // Keep tray icon always visible so right-click -> Exit is always accessible
         _trayIcon = new Win32TrayIcon();
         _trayIcon.OpenRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
         _trayIcon.ToggleModeRequested += () =>
         {
             if (_engine == null) return;
-            if (_engine.InGameMode) _engine.ExitGameMode("托盘");
-            else _engine.EnterGameMode("手动", allowCleanMem: true);
+            Task.Run(() =>
+            {
+                if (_engine.InGameMode) _engine.ExitGameMode("托盘");
+                else _engine.EnterGameMode("手动", allowCleanMem: true);
+            });
         };
         _trayIcon.CleanMemoryRequested += () =>
         {
@@ -92,18 +95,18 @@ public partial class App : Application
             });
         };
         _trayIcon.ExitRequested += () => Dispatcher.BeginInvoke(ExitCompletely);
+        _trayIcon.Show();
     }
 
     public void ShowMainWindow()
     {
         if (_isExiting || _engine == null) return;
-        _trayIcon?.Hide();
 
         if (_mainWindow == null)
         {
-            _mainWindow = new MainWindow(_engine, HideToTray, ExitCompletely);
+            _mainWindow = new MainWindow(_engine, ExitCompletely);
             MainWindow = _mainWindow;
-            _mainWindow.Closed += (_, _) => _mainWindow = null;
+            _mainWindow.Closed += OnMainWindowClosed;
             _mainWindow.Show();
         }
         else
@@ -114,17 +117,20 @@ public partial class App : Application
         }
     }
 
-    public void HideToTray()
+    private void OnMainWindowClosed(object? sender, EventArgs e)
     {
+        _mainWindow = null;
         if (_isExiting) return;
 
-        _trayIcon?.Show("已隐藏到托盘后台", "窗口已释放（0 MB 显存），单击托盘图标可秒开。");
-
-        if (_mainWindow != null)
+        // Window closed via × -> gracefully stay in system tray with 0 MB VRAM!
+        if (_trayIcon != null)
         {
-            _mainWindow.AllowCloseWithoutExit = true;
-            _mainWindow.Close();
-            _mainWindow = null;
+            if (!_trayIcon.IsVisible) _trayIcon.Show();
+            if (!_shownTrayHintOnce)
+            {
+                _shownTrayHintOnce = true;
+                _trayIcon.ShowBalloon("已退至托盘后台", "主界面已释放（0 MB 显存），单击托盘图标可秒开，右键可彻底退出。");
+            }
         }
 
         Task.Run(async () =>
@@ -136,7 +142,7 @@ public partial class App : Application
 
     private void OnEngineTelemetry(TelemetryFrame frame)
     {
-        if (_trayIcon == null) return;
+        if (_trayIcon == null || _isExiting) return;
         string modeLabel = frame.InGameMode ? $"游戏模式({frame.ModeReason})" : "日常模式";
         string tip = frame.Gpu.Available
             ? $"游戏模式门户 · {modeLabel} | GPU {frame.Gpu.Watts:F0}W | 显存 {frame.Gpu.UsedMb}/{frame.Gpu.TotalMb}M"
@@ -158,20 +164,31 @@ public partial class App : Application
         if (_isExiting) return;
         _isExiting = true;
 
-        if (_mainWindow != null)
+        var win = _mainWindow;
+        _mainWindow = null;
+        if (win != null)
         {
-            _mainWindow.AllowCloseWithoutExit = true;
-            _mainWindow.Close();
-            _mainWindow = null;
+            win.Closed -= OnMainWindowClosed;
+            try { win.Close(); } catch { }
         }
 
-        _trayIcon?.Dispose();
+        try { _trayIcon?.Dispose(); } catch { }
         _trayIcon = null;
-        _engine?.Dispose();
-        _showEvent?.Dispose();
-        _mutex?.ReleaseMutex();
-        _mutex?.Dispose();
 
-        Shutdown();
+        // Dispose engine asynchronously with short timeout so shutdown never hangs UI thread
+        var eng = _engine;
+        _engine = null;
+        if (eng != null)
+        {
+            eng.TelemetryUpdated -= OnEngineTelemetry;
+            eng.StatusNotification -= OnEngineNotification;
+            Task.Run(() => { try { eng.Dispose(); } catch { } }).Wait(400);
+        }
+
+        try { _showEvent?.Dispose(); } catch { }
+        try { _mutex?.ReleaseMutex(); } catch { }
+        try { _mutex?.Dispose(); } catch { }
+
+        Shutdown(0);
     }
 }
