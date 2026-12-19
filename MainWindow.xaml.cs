@@ -1,0 +1,618 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GameModePortal.Core;
+using Brush = System.Windows.Media.Brush;
+using Color = System.Windows.Media.Color;
+
+namespace GameModePortal;
+
+public sealed class LeftItemVm
+{
+    private static readonly Brush AmberBg = Freeze(new SolidColorBrush(Color.FromArgb(0x38, 0xF0, 0xB4, 0x4C)));
+    private static readonly Brush BlueBg  = Freeze(new SolidColorBrush(Color.FromArgb(0x28, 0x4F, 0x8C, 0xFF)));
+    private static readonly Brush AmberFg = Freeze(new SolidColorBrush(Color.FromRgb(0xF5, 0xC4, 0x69)));
+    private static readonly Brush BlueFg  = Freeze(new SolidColorBrush(Color.FromRgb(0x88, 0xB4, 0xFF)));
+
+    private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+
+    public required string Name { get; init; }
+    public required int Count { get; init; }
+    public required int VramMb { get; init; }
+    public required int RamMb { get; init; }
+
+    public string CountBadge => Count > 1 ? $"×{Count}" : "";
+    public string VramText => $"显存 {VramMb} MB";
+    public string RamText => $"{RamMb} MB";
+    public Visibility VramVis => VramMb > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public Brush VramBadgeBg => VramMb >= 250 ? AmberBg : BlueBg;
+    public Brush VramBadgeFg => VramMb >= 250 ? AmberFg : BlueFg;
+}
+
+public sealed class RightItemVm
+{
+    public required string Name { get; init; }
+    public required string StatusText { get; init; }
+    public required Brush StatusBg { get; init; }
+    public required Brush StatusFg { get; init; }
+}
+
+public partial class MainWindow : Window
+{
+    private static readonly Brush BadgeGameBg = Freeze(new SolidColorBrush(Color.FromArgb(0x33, 0x28, 0xC0, 0x7C)));
+    private static readonly Brush BadgeNormBg = Freeze(new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)));
+    private static readonly Brush BtnRestoreBg = Freeze(new SolidColorBrush(Color.FromRgb(0x36, 0x3E, 0x52)));
+    private static readonly Brush BtnDarkFg = Freeze(new SolidColorBrush(Color.FromRgb(0x0B, 0x19, 0x12)));
+    private static readonly Brush RightRunBg = Freeze(new SolidColorBrush(Color.FromArgb(0x28, 0x4F, 0x8C, 0xFF)));
+    private static readonly Brush RightRunFg = Freeze(new SolidColorBrush(Color.FromRgb(0x88, 0xB4, 0xFF)));
+    private static readonly Brush RightOffBg = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)));
+    private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+
+    private readonly PortalEngine _engine;
+    private readonly Action _hideToTray;
+    private readonly Action _exitApp;
+    private readonly DispatcherTimer _procTimer;
+
+    private List<ProcessEntry> _latestProcesses = new();
+    private TelemetryFrame? _lastFrame;
+    private string _lastLeftSig = "";
+    private string _lastRightSig = "";
+    private bool _rightTabDaily;
+    private bool _suppressConfigEvents = true;
+    private bool _isRefreshingProcs;
+
+    public bool AllowCloseWithoutExit { get; set; }
+
+    public MainWindow(PortalEngine engine, Action hideToTray, Action exitApp)
+    {
+        InitializeComponent();
+        _engine = engine;
+        _hideToTray = hideToTray;
+        _exitApp = exitApp;
+
+        Icon = NativeWindowHelper.CreateWindowIconSource();
+
+        SourceInitialized += (_, _) => NativeWindowHelper.ApplyWin11DarkChrome(this);
+        Loaded += OnLoaded;
+        Closing += OnWindowClosing;
+        SizeChanged += (_, _) =>
+        {
+            if (_lastFrame.HasValue) UpdateProgressBars(_lastFrame.Value);
+        };
+
+        _procTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _procTimer.Tick += async (_, _) => await RefreshProcessesAsync();
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        LoadConfigIntoControls();
+        UpdateRightTabVisuals();
+        bool isAdmin = NativeMemoryCleaner.IsElevated();
+        if (isAdmin)
+        {
+            BtnElevate.Visibility = Visibility.Collapsed;
+            TxtSubtitle.Text = "管理员模式 · 内核深度清理免弹窗 · 0 MB 显存";
+        }
+        else
+        {
+            TxtSubtitle.Text = "直连 NVML / D3DKMT · 内置内核内存清理 · 0 MB 显存";
+        }
+        _engine.TelemetryUpdated += OnTelemetryUpdated;
+        _engine.StatusNotification += OnStatusNotification;
+
+        ApplyTelemetry(_engine.SampleNow());
+        await RefreshProcessesAsync();
+        _procTimer.Start();
+
+        // Trim initial startup working set once layout settles
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1200);
+            ProcessThrottler.TrimSelfWorkingSet();
+        });
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        _procTimer.Stop();
+        _engine.TelemetryUpdated -= OnTelemetryUpdated;
+        _engine.StatusNotification -= OnStatusNotification;
+
+        if (!AllowCloseWithoutExit)
+        {
+            e.Cancel = true;
+            _exitApp();
+        }
+    }
+
+    private void LoadConfigIntoControls()
+    {
+        _suppressConfigEvents = true;
+        try
+        {
+            var plans = PowerPlanService.GetAllPlans();
+            var names = plans.Select(p => p.Name).ToList();
+            CmbGamePlan.ItemsSource = names;
+            CmbNormalPlan.ItemsSource = names;
+
+            CmbGamePlan.SelectedItem = names.FirstOrDefault(n =>
+                string.Equals(n, _engine.Config.GamePlanName, StringComparison.OrdinalIgnoreCase)) ?? names.FirstOrDefault();
+
+            CmbNormalPlan.SelectedItem = names.FirstOrDefault(n =>
+                string.Equals(n, _engine.Config.NormalPlanName, StringComparison.OrdinalIgnoreCase)) ?? names.FirstOrDefault();
+
+            ChkCleanManual.IsChecked = _engine.Config.CleanMemoryOnManual;
+            ChkAutoDetect.IsChecked = _engine.Config.AutoDetectEnabled;
+            SyncAutoLabels();
+        }
+        finally
+        {
+            _suppressConfigEvents = false;
+        }
+    }
+
+    private void SyncAutoLabels()
+    {
+        TxtEnterW.Text = $"{_engine.Config.EnterWatts} W";
+        TxtEnterS.Text = $"{_engine.Config.EnterSeconds} s";
+        TxtExitW.Text = $"{_engine.Config.ExitWatts} W";
+        TxtExitHint.Text = $"持续 {_engine.Config.ExitSeconds}s 恢复";
+    }
+
+    private void ConfigControl_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressConfigEvents) return;
+
+        if (CmbGamePlan.SelectedItem is string gp) _engine.Config.GamePlanName = gp;
+        if (CmbNormalPlan.SelectedItem is string np) _engine.Config.NormalPlanName = np;
+        _engine.Config.CleanMemoryOnManual = ChkCleanManual.IsChecked == true;
+        _engine.Config.AutoDetectEnabled = ChkAutoDetect.IsChecked == true;
+        _engine.Config.Save();
+        ShowToast("偏好已自动保存", isPositive: true);
+    }
+
+    private void OnTelemetryUpdated(TelemetryFrame frame)
+    {
+        Dispatcher.BeginInvoke(() => ApplyTelemetry(frame));
+    }
+
+    private void OnStatusNotification(string msg, bool isSuccess)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            ShowToast(msg, isSuccess);
+            _ = RefreshProcessesAsync();
+        });
+    }
+
+    private void ApplyTelemetry(TelemetryFrame f)
+    {
+        _lastFrame = f;
+        // Mode badge & primary toggle CTA
+        if (f.InGameMode)
+        {
+            ModeBadge.Background = BadgeGameBg;
+            ModeDot.Fill = (Brush)FindResource("AccentGreen");
+            ModeBadgeText.Text = $"游戏模式 · {f.ModeReason}";
+            BtnToggleMode.Content = "恢复日常模式";
+            BtnToggleMode.Background = BtnRestoreBg;
+            BtnToggleMode.Foreground = (Brush)FindResource("TextPrimary");
+        }
+        else
+        {
+            ModeBadge.Background = BadgeNormBg;
+            ModeDot.Fill = (Brush)FindResource("TextSecondary");
+            ModeBadgeText.Text = "日常模式";
+            BtnToggleMode.Content = "开启游戏模式";
+            BtnToggleMode.Background = (Brush)FindResource("AccentGreen");
+            BtnToggleMode.Foreground = BtnDarkFg;
+        }
+
+        // GPU VRAM Card
+        if (f.Gpu.Available)
+        {
+            TxtGpuName.Text = $"{f.Gpu.Name} 显存";
+            TxtVramMain.Text = $"{f.Gpu.UsedMb:N0} / {f.Gpu.TotalMb:N0} MiB";
+            TxtVramFree.Text = $"剩 {f.Gpu.FreeMb:N0} MiB";
+            var vramColor = f.Gpu.FreeMb < 1500
+                ? (Brush)FindResource("AccentRed")
+                : f.Gpu.FreeMb < 5000
+                    ? (Brush)FindResource("AccentAmber")
+                    : (Brush)FindResource("AccentGreen");
+            TxtVramFree.Foreground = vramColor;
+            BarVram.Background = vramColor;
+            double vramPct = f.Gpu.TotalMb > 0 ? Math.Clamp((double)f.Gpu.UsedMb / f.Gpu.TotalMb, 0, 1) : 0;
+            if (BarVram.Parent is FrameworkElement vParent && vParent.ActualWidth > 0)
+                BarVram.Width = vParent.ActualWidth * vramPct;
+
+            // GPU Power Card
+            TxtGpuWatts.Text = $"{f.Gpu.Watts:F1} W";
+            TxtGpuUtilTemp.Text = $"{f.Gpu.UtilPercent}% · {f.Gpu.TempC}°C";
+        }
+        else
+        {
+            TxtGpuName.Text = "GPU 显存";
+            TxtVramMain.Text = "NVML 不可用";
+            TxtVramFree.Text = "--";
+            TxtGpuWatts.Text = "-- W";
+        }
+
+        TxtAutoStatus.Text = f.AutoStatusText;
+        TxtActivePlan.Text = $"当前：{f.ActivePowerPlan}";
+
+        // RAM Card
+        TxtRamMain.Text = $"{f.Ram.UsedGb:F1} / {f.Ram.TotalGb:F1} GB";
+        TxtRamFree.Text = $"可用 {f.Ram.FreeGb:F1} GB";
+        double ramPct = Math.Clamp(f.Ram.UsedPercent / 100.0, 0, 1);
+        if (BarRam.Parent is FrameworkElement rParent && rParent.ActualWidth > 0)
+            BarRam.Width = rParent.ActualWidth * ramPct;
+
+        TxtThrottledSummary.Text = $"已压制 {f.ThrottledCount} 个实例";
+        UpdateProgressBars(f);
+    }
+
+    private void UpdateProgressBars(TelemetryFrame f)
+    {
+        if (f.Gpu.Available && BarVram.Parent is FrameworkElement vParent && vParent.ActualWidth > 0)
+        {
+            double vramPct = f.Gpu.TotalMb > 0 ? Math.Clamp((double)f.Gpu.UsedMb / f.Gpu.TotalMb, 0, 1) : 0;
+            BarVram.Width = vParent.ActualWidth * vramPct;
+        }
+        if (f.Gpu.Available && BarWatts.Parent is FrameworkElement wParent && wParent.ActualWidth > 0)
+        {
+            double wattsPct = Math.Clamp(f.Gpu.Watts / 100.0, 0, 1);
+            BarWatts.Width = wParent.ActualWidth * wattsPct;
+            BarWatts.Background = f.Gpu.Watts >= _engine.Config.EnterWatts
+                ? (Brush)FindResource("AccentGreen")
+                : f.Gpu.Watts >= 22
+                    ? (Brush)FindResource("AccentAmber")
+                    : (Brush)FindResource("AccentBlue");
+        }
+        if (BarRam.Parent is FrameworkElement rParent && rParent.ActualWidth > 0)
+        {
+            double ramPct = Math.Clamp(f.Ram.UsedPercent / 100.0, 0, 1);
+            BarRam.Width = rParent.ActualWidth * ramPct;
+        }
+    }
+
+    private async Task RefreshProcessesAsync()
+    {
+        if (_isRefreshingProcs) return;
+        _isRefreshingProcs = true;
+        try
+        {
+            var list = await Task.Run(() => _engine.SampleProcesses());
+            _latestProcesses = list;
+            RenderShuttleLists();
+        }
+        catch { }
+        finally
+        {
+            _isRefreshingProcs = false;
+        }
+    }
+
+    private void RenderShuttleLists()
+    {
+        string? prevLeft = (LbLeft.SelectedItem as LeftItemVm)?.Name;
+        string? prevRight = (LbRight.SelectedItem as RightItemVm)?.Name;
+        string filter = TxtSearch.Text.Trim();
+
+        var allListedSet = new HashSet<string>(_engine.Config.ThrottleList, StringComparer.OrdinalIgnoreCase);
+        foreach (var d in _engine.Config.DailyThrottleList) allListedSet.Add(d);
+
+        var leftItems = _latestProcesses
+            .Where(p => !allListedSet.Contains(p.Name))
+            .Where(p => string.IsNullOrEmpty(filter) || p.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            .Select(p => new LeftItemVm
+            {
+                Name = p.Name,
+                Count = p.InstanceCount,
+                VramMb = p.VramMb,
+                RamMb = p.RamMb
+            })
+            .ToList();
+
+        string leftSig = string.Join('|', leftItems.Select(x => $"{x.Name}:{x.Count}:{x.VramMb}:{x.RamMb / 4}"));
+        if (leftSig != _lastLeftSig)
+        {
+            _lastLeftSig = leftSig;
+            LbLeft.ItemsSource = leftItems;
+            TxtLeftCount.Text = leftItems.Count.ToString();
+            if (prevLeft != null)
+                LbLeft.SelectedItem = leftItems.FirstOrDefault(x => x.Name == prevLeft);
+        }
+
+        TxtGameCount.Text = $" {_engine.Config.ThrottleList.Count}";
+        TxtDailyCount.Text = $" {_engine.Config.DailyThrottleList.Count}";
+
+        var activeList = _rightTabDaily ? _engine.Config.DailyThrottleList : _engine.Config.ThrottleList;
+        var procLookup = _latestProcesses.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        var rightItems = new List<RightItemVm>();
+        foreach (var name in activeList)
+        {
+            int count = 0;
+            bool throttled = false;
+            if (procLookup.TryGetValue(name, out var entry))
+            {
+                count = entry.InstanceCount;
+                throttled = entry.IsThrottled;
+            }
+            else
+            {
+                var live = Process.GetProcessesByName(name);
+                count = live.Length;
+                foreach (var p in live) p.Dispose();
+            }
+
+            if (throttled && count > 0)
+            {
+                rightItems.Add(new RightItemVm
+                {
+                    Name = name,
+                    StatusText = _rightTabDaily ? $"● 日常压制中 ×{count}" : $"● 已压制 ×{count}",
+                    StatusBg = _rightTabDaily ? RightRunBg : BadgeGameBg,
+                    StatusFg = _rightTabDaily ? RightRunFg : (Brush)FindResource("AccentGreen")
+                });
+            }
+            else if (count > 0)
+            {
+                rightItems.Add(new RightItemVm
+                {
+                    Name = name,
+                    StatusText = $"● 运行中 ×{count}",
+                    StatusBg = RightRunBg,
+                    StatusFg = RightRunFg
+                });
+            }
+            else
+            {
+                rightItems.Add(new RightItemVm
+                {
+                    Name = name,
+                    StatusText = "○ 未运行",
+                    StatusBg = RightOffBg,
+                    StatusFg = (Brush)FindResource("TextMuted")
+                });
+            }
+        }
+
+        string rightSig = $"{_rightTabDaily}#" + string.Join('|', rightItems.Select(x => $"{x.Name}:{x.StatusText}"));
+        if (rightSig != _lastRightSig)
+        {
+            _lastRightSig = rightSig;
+            LbRight.ItemsSource = rightItems;
+            if (prevRight != null)
+                LbRight.SelectedItem = rightItems.FirstOrDefault(x => x.Name == prevRight);
+        }
+    }
+
+    private void ShowToast(string msg, bool isPositive)
+    {
+        TxtToast.Text = msg;
+        TxtToast.Foreground = isPositive
+            ? (Brush)FindResource("AccentGreen")
+            : (Brush)FindResource("AccentAmber");
+    }
+
+    // ---- Primary Actions ----
+    private async void BtnToggleMode_Click(object sender, RoutedEventArgs e)
+    {
+        BtnToggleMode.IsEnabled = false;
+        try
+        {
+            string msg = await Task.Run(() => _engine.InGameMode
+                ? _engine.ExitGameMode("手动")
+                : _engine.EnterGameMode("手动", allowCleanMem: true));
+            ShowToast(msg, isPositive: _engine.InGameMode);
+            ApplyTelemetry(_engine.SampleNow());
+            await RefreshProcessesAsync();
+        }
+        finally
+        {
+            BtnToggleMode.IsEnabled = true;
+        }
+    }
+
+    private async void BtnCleanMem_Click(object sender, RoutedEventArgs e)
+    {
+        BtnCleanMem.IsEnabled = false;
+        BtnCleanMem.Content = "清理中...";
+        try
+        {
+            var res = await Task.Run(() => _engine.CleanMemoryOnce(allowElevate: true));
+            ShowToast(res.Summary, isPositive: true);
+            ApplyTelemetry(_engine.SampleNow());
+            await RefreshProcessesAsync();
+        }
+        finally
+        {
+            BtnCleanMem.Content = "深度清理内存";
+            BtnCleanMem.IsEnabled = true;
+        }
+    }
+
+    private void BtnElevate_Click(object sender, RoutedEventArgs e)
+    {
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exePath)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = "--elevate-handoff",
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+            _exitApp();
+        }
+        catch
+        {
+            ShowToast("已取消管理员提权", isPositive: false);
+        }
+    }
+
+    private void BtnHideTray_Click(object sender, RoutedEventArgs e) => _hideToTray();
+
+    private async void BtnRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyTelemetry(_engine.SampleNow());
+        await RefreshProcessesAsync();
+        ShowToast("已刷新显存与进程列表", isPositive: true);
+    }
+
+    // ---- Stepper Controls ----
+    private void EnterW_Minus(object s, RoutedEventArgs e) { _engine.Config.EnterWatts = Math.Max(15, _engine.Config.EnterWatts - 5); SaveAutoParams(); }
+    private void EnterW_Plus(object s, RoutedEventArgs e)  { _engine.Config.EnterWatts = Math.Min(200, _engine.Config.EnterWatts + 5); SaveAutoParams(); }
+    private void EnterS_Minus(object s, RoutedEventArgs e) { _engine.Config.EnterSeconds = Math.Max(3, _engine.Config.EnterSeconds - 2); SaveAutoParams(); }
+    private void EnterS_Plus(object s, RoutedEventArgs e)  { _engine.Config.EnterSeconds = Math.Min(120, _engine.Config.EnterSeconds + 2); SaveAutoParams(); }
+    private void ExitW_Minus(object s, RoutedEventArgs e)  { _engine.Config.ExitWatts = Math.Max(5, _engine.Config.ExitWatts - 5); SaveAutoParams(); }
+    private void ExitW_Plus(object s, RoutedEventArgs e)   { _engine.Config.ExitWatts = Math.Min(100, _engine.Config.ExitWatts + 5); SaveAutoParams(); }
+
+    private void SaveAutoParams()
+    {
+        if (_engine.Config.ExitWatts >= _engine.Config.EnterWatts)
+            _engine.Config.ExitWatts = Math.Max(5, _engine.Config.EnterWatts - 5);
+        SyncAutoLabels();
+        _engine.Config.Save();
+    }
+
+    private void UpdateRightTabVisuals()
+    {
+        if (_rightTabDaily)
+        {
+            BtnTabGame.Background = Brushes.Transparent;
+            TxtTabGame.Foreground = (Brush)FindResource("TextSecondary");
+            BtnTabDaily.Background = RightRunBg;
+            TxtTabDaily.Foreground = (Brush)FindResource("TextPrimary");
+            TxtRightDesc.Text = "常驻压制：只要门户运行即始终保持低优先级 + 效率模式（退出游戏不解除）";
+            TxtLeftHint.Text = "右键 / 双击 → 日常压制";
+        }
+        else
+        {
+            BtnTabGame.Background = BadgeGameBg;
+            TxtTabGame.Foreground = (Brush)FindResource("TextPrimary");
+            BtnTabDaily.Background = Brushes.Transparent;
+            TxtTabDaily.Foreground = (Brush)FindResource("TextSecondary");
+            TxtRightDesc.Text = "仅进入游戏模式时压制（低优先级 + Win11 效率模式），恢复日常自动解除";
+            TxtLeftHint.Text = "右键 / 双击 → 游戏压制";
+        }
+    }
+
+    private void BtnTabGame_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_rightTabDaily) return;
+        _rightTabDaily = false;
+        UpdateRightTabVisuals();
+        RenderShuttleLists();
+    }
+
+    private void BtnTabDaily_Click(object sender, RoutedEventArgs e)
+    {
+        if (_rightTabDaily) return;
+        _rightTabDaily = true;
+        UpdateRightTabVisuals();
+        RenderShuttleLists();
+    }
+
+    // ---- Shuttle Interactions (Right-Click / Double-Click / Arrow Buttons) ----
+    private void MoveLeftToRight(LeftItemVm? item)
+    {
+        if (item == null) return;
+        var msg = _rightTabDaily
+            ? _engine.AddToDailyThrottleList(item.Name)
+            : _engine.AddToThrottleList(item.Name);
+        ShowToast(msg, isPositive: true);
+        _lastLeftSig = "";
+        _lastRightSig = "";
+        RenderShuttleLists();
+        ApplyTelemetry(_engine.SampleNow());
+    }
+
+    private void MoveRightToLeft(RightItemVm? item)
+    {
+        if (item == null) return;
+        var msg = _rightTabDaily
+            ? _engine.RemoveFromDailyThrottleList(item.Name)
+            : _engine.RemoveFromThrottleList(item.Name);
+        ShowToast(msg, isPositive: false);
+        _lastLeftSig = "";
+        _lastRightSig = "";
+        RenderShuttleLists();
+        ApplyTelemetry(_engine.SampleNow());
+    }
+
+    private void BtnMoveRight_Click(object sender, RoutedEventArgs e) =>
+        MoveLeftToRight(LbLeft.SelectedItem as LeftItemVm);
+
+    private void BtnMoveLeft_Click(object sender, RoutedEventArgs e) =>
+        MoveRightToLeft(LbRight.SelectedItem as RightItemVm);
+
+    private void LbLeft_DoubleClick(object sender, MouseButtonEventArgs e) =>
+        MoveLeftToRight(LbLeft.SelectedItem as LeftItemVm);
+
+    private void LbRight_DoubleClick(object sender, MouseButtonEventArgs e) =>
+        MoveRightToLeft(LbRight.SelectedItem as RightItemVm);
+
+    private void LbLeft_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        var item = FindVisualItem<LeftItemVm>(e.OriginalSource as DependencyObject);
+        if (item != null)
+        {
+            e.Handled = true;
+            MoveLeftToRight(item);
+        }
+    }
+
+    private void LbRight_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        var item = FindVisualItem<RightItemVm>(e.OriginalSource as DependencyObject);
+        if (item != null)
+        {
+            e.Handled = true;
+            MoveRightToLeft(item);
+        }
+    }
+
+    private static T? FindVisualItem<T>(DependencyObject? dep) where T : class
+    {
+        while (dep != null)
+        {
+            if (dep is ListBoxItem lbi && lbi.DataContext is T vm) return vm;
+            dep = VisualTreeHelper.GetParent(dep);
+        }
+        return null;
+    }
+
+    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e) => RenderShuttleLists();
+
+    private async void BtnKillLeft_Click(object sender, RoutedEventArgs e)
+    {
+        if (LbLeft.SelectedItem is not LeftItemVm item)
+        {
+            ShowToast("请先在左栏点选一个进程", isPositive: false);
+            return;
+        }
+
+        string detail = item.VramMb > 0 ? $"\n预计释放独显显存约 {item.VramMb} MB。" : "";
+        var res = System.Windows.MessageBox.Show(
+            $"确定要关闭所有 [{item.Name}] 进程（共 {item.Count} 个实例）吗？{detail}",
+            "确认关闭进程",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (res != MessageBoxResult.Yes) return;
+
+        var (ok, msg) = _engine.KillProcess(item.Name);
+        ShowToast(msg, isPositive: ok);
+        await Task.Delay(300);
+        ApplyTelemetry(_engine.SampleNow());
+        await RefreshProcessesAsync();
+    }
+}
