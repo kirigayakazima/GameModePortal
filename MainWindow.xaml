@@ -158,26 +158,27 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <!-- Line 1: Power Plans + Manual Clean Toggle -->
+                <!-- Line 1: Power Plans + AutoStart + Manual Clean Toggle -->
                 <Grid Grid.Row="0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,22,0">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
                         <TextBlock Text="游戏电源" FontSize="12.5" Foreground="{DynamicResource TextSecondary}"
                                    VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <ComboBox x:Name="CmbGamePlan" Style="{StaticResource DarkComboBox}" Width="145"
+                        <ComboBox x:Name="CmbGamePlan" Style="{StaticResource DarkComboBox}" Width="130"
                                   SelectionChanged="ConfigControl_Changed"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,22,0">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
                         <TextBlock Text="日常电源" FontSize="12.5" Foreground="{DynamicResource TextSecondary}"
                                    VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <ComboBox x:Name="CmbNormalPlan" Style="{StaticResource DarkComboBox}" Width="145"
+                        <ComboBox x:Name="CmbNormalPlan" Style="{StaticResource DarkComboBox}" Width="130"
                                   SelectionChanged="ConfigControl_Changed"/>
                     </StackPanel>
 
@@ -185,7 +186,12 @@
                                FontSize="12" Foreground="{DynamicResource TextMuted}"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
 
-                    <CheckBox x:Name="ChkCleanManual" Grid.Column="3" Style="{StaticResource ToggleSwitch}"
+                    <CheckBox x:Name="ChkAutoStart" Grid.Column="3" Style="{StaticResource ToggleSwitch}"
+                              Content="开机自启" Margin="0,0,16,0"
+                              ToolTip="随 Windows 开机静默启动至托盘后台（0 MB 显存，自动生效日常压制；管理员模式下开启可免 UAC 弹窗）"
+                              Checked="ChkAutoStart_Changed" Unchecked="ChkAutoStart_Changed"/>
+
+                    <CheckBox x:Name="ChkCleanManual" Grid.Column="4" Style="{StaticResource ToggleSwitch}"
                               Content="手动开启时清理 1 次内存"
                               Checked="ConfigControl_Changed" Unchecked="ConfigControl_Changed"/>
                 </Grid>
@@ -325,6 +331,7 @@
                                     </Border>
                                     <TextBlock Grid.Column="2" Text="{Binding RamText}" FontSize="11.5"
                                                Foreground="{DynamicResource TextSecondary}"
+                                               ToolTip="专用工作集内存（与任务管理器口径一致）"
                                                Width="74" TextAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
                             </DataTemplate>

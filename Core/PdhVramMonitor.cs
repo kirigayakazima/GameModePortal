@@ -14,9 +14,9 @@ public sealed record ProcessEntry(
 
 /// <summary>
 /// Ultra-fast zero-bloat process & GPU VRAM scanner:
-/// - Single-call NtQuerySystemInformation(SystemProcessInformation) for all PIDs + Names + WorkingSet (~0.5 ms)
+/// - Single-call NtQuerySystemInformation(SystemProcessInformation) for all PIDs + Names + WorkingSetPrivateSize (~0.5 ms)
 /// - Direct D3DKMTQueryStatistics(PROCESS_SEGMENT_GROUP / LOCAL) for per-process Dedicated VRAM (~3 ms)
-/// Zero WMI, zero PDH, zero subprocesses, near-zero GC allocations.
+/// Matches Windows Task Manager's Private Working Set 1:1 (no shared DLL double-counting).
 /// </summary>
 public sealed class PdhVramMonitor : IDisposable
 {
@@ -233,9 +233,9 @@ public sealed class PdhVramMonitor : IDisposable
 
             // x64 SYSTEM_PROCESS_INFORMATION offsets:
             //   0x00: NextEntryOffset (uint)
+            //   0x08: WorkingSetPrivateSize (long, exact Private Working Set matching Task Manager)
             //   0x38: ImageName (UNICODE_STRING: ushort Length@0x38, ushort MaxLen@0x3A, IntPtr Buffer@0x40)
             //   0x50: UniqueProcessId (IntPtr)
-            //   0x90: WorkingSetSize (nuint/ulong)
             int offset = 0;
             while (true)
             {
@@ -244,7 +244,8 @@ public sealed class PdhVramMonitor : IDisposable
                 int pid = (int)Marshal.ReadIntPtr(entry, 0x50);
                 ushort nameLenBytes = (ushort)Marshal.ReadInt16(entry, 0x38);
                 IntPtr namePtr = Marshal.ReadIntPtr(entry, 0x40);
-                long wsBytes = Marshal.ReadInt64(entry, 0x90);
+                long privWsBytes = Marshal.ReadInt64(entry, 0x08);
+                if (privWsBytes < 0) privWsBytes = 0;
 
                 if (pid > 4 && nameLenBytes > 0 && namePtr != IntPtr.Zero)
                 {
@@ -260,11 +261,11 @@ public sealed class PdhVramMonitor : IDisposable
 
                         if (grouped.TryGetValue(name, out var cur))
                         {
-                            grouped[name] = (cur.count + 1, cur.vramMb + vram, cur.ramBytes + wsBytes, cur.throttled || isThrottled);
+                            grouped[name] = (cur.count + 1, cur.vramMb + vram, cur.ramBytes + privWsBytes, cur.throttled || isThrottled);
                         }
                         else
                         {
-                            grouped[name] = (1, vram, wsBytes, isThrottled);
+                            grouped[name] = (1, vram, privWsBytes, isThrottled);
                         }
                     }
                 }
@@ -281,7 +282,7 @@ public sealed class PdhVramMonitor : IDisposable
                 kv.Value.vramMb,
                 (int)(kv.Value.ramBytes / (1024L * 1024L)),
                 kv.Value.throttled))
-            .Where(e => e.VramMb >= 8 || e.RamMb >= 50)
+            .Where(e => e.VramMb >= 8 || e.RamMb >= 25)
             .OrderByDescending(e => e.VramMb)
             .ThenByDescending(e => e.RamMb)
             .ToList();

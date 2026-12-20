@@ -66,12 +66,12 @@ public partial class App : Application
             Dispatcher.BeginInvoke(ShowMainWindow);
         }, null, -1, false);
 
+        bool startInTray = e.Args.Any(a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
+
         _engine = new PortalEngine();
         ThemeManager.Apply(_engine.Config.Theme);
         _engine.TelemetryUpdated += OnEngineTelemetry;
         _engine.StatusNotification += OnEngineNotification;
-
-        ShowMainWindow();
 
         // Keep tray icon always visible so right-click -> Exit is always accessible
         _trayIcon = new Win32TrayIcon();
@@ -96,6 +96,20 @@ public partial class App : Application
         };
         _trayIcon.ExitRequested += () => Dispatcher.BeginInvoke(ExitCompletely);
         _trayIcon.Show();
+
+        if (!startInTray)
+        {
+            ShowMainWindow();
+        }
+        else
+        {
+            // Trim idle memory right after silent boot into tray (0 MB VRAM, ~10 MB RAM)
+            Task.Run(async () =>
+            {
+                await Task.Delay(1500);
+                ProcessThrottler.TrimSelfWorkingSet();
+            });
+        }
     }
 
     public void ShowMainWindow()

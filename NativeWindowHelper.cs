@@ -55,30 +55,49 @@ internal static class NativeWindowHelper
     }
 
     /// <summary>
-    /// Generates a crisp 32x32 BGRA icon using pure WPF DrawingVisual -> Win32 HICON (zero System.Drawing dependency!).
+    /// Generates a crisp vector BGRA icon matching Assets\app.ico using pure WPF DrawingVisual -> Win32 HICON (zero System.Drawing dependency!).
     /// </summary>
-    private static byte[] RenderIconPixels(bool activeGameMode)
+    private static byte[] RenderIconPixels(int sz, bool activeGameMode)
     {
-        const int sz = 32;
+        double s = sz;
         var dv = new DrawingVisual();
         using (var dc = dv.RenderOpen())
         {
-            var c1 = activeGameMode ? Color.FromRgb(42, 208, 134) : Color.FromRgb(79, 140, 255);
-            var c2 = activeGameMode ? Color.FromRgb(22, 148, 96) : Color.FromRgb(44, 88, 198);
-            var bg = new LinearGradientBrush(c1, c2, 45);
-            dc.DrawRoundedRectangle(bg, null, new Rect(2, 2, 28, 28), 8, 8);
+            double pad = s * 0.045;
+            double box = s - pad * 2.0;
+            double radius = box * 0.27;
+
+            var c1 = activeGameMode ? Color.FromRgb(42, 214, 138) : Color.FromRgb(79, 140, 255);
+            var cMid = activeGameMode ? Color.FromRgb(26, 178, 118) : Color.FromRgb(54, 168, 214);
+            var c2 = activeGameMode ? Color.FromRgb(16, 138, 92) : Color.FromRgb(40, 192, 124);
+
+            var bg = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+            bg.GradientStops.Add(new GradientStop(c1, 0.0));
+            bg.GradientStops.Add(new GradientStop(cMid, 0.52));
+            bg.GradientStops.Add(new GradientStop(c2, 1.0));
+            bg.Freeze();
+            dc.DrawRoundedRectangle(bg, null, new Rect(pad, pad, box, box), radius, radius);
+
+            var gloss = new LinearGradientBrush { StartPoint = new Point(0.15, 0), EndPoint = new Point(0.85, 0.65) };
+            gloss.GradientStops.Add(new GradientStop(Color.FromArgb(80, 255, 255, 255), 0.0));
+            gloss.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0));
+            gloss.Freeze();
+            double penW = Math.Max(1.0, s * 0.025);
+            var pen = new Pen(new SolidColorBrush(Color.FromArgb(72, 255, 255, 255)), penW);
+            pen.Freeze();
+            dc.DrawRoundedRectangle(gloss, pen, new Rect(pad + penW * 0.5, pad + penW * 0.5, box - penW, box - penW), radius * 0.96, radius * 0.96);
 
             var bolt = new StreamGeometry();
             using (var ctx = bolt.Open())
             {
-                ctx.BeginFigure(new Point(18.5, 6.5), true, true);
+                ctx.BeginFigure(new Point(s * 0.565, s * 0.165), true, true);
                 ctx.PolyLineTo(new[]
                 {
-                    new Point(10.5, 17.0),
-                    new Point(16.0, 17.0),
-                    new Point(13.5, 25.5),
-                    new Point(21.5, 15.0),
-                    new Point(16.0, 15.0)
+                    new Point(s * 0.295, s * 0.535),
+                    new Point(s * 0.490, s * 0.535),
+                    new Point(s * 0.425, s * 0.835),
+                    new Point(s * 0.705, s * 0.455),
+                    new Point(s * 0.510, s * 0.455)
                 }, true, true);
             }
             bolt.Freeze();
@@ -92,10 +111,9 @@ internal static class NativeWindowHelper
         return pixels;
     }
 
-    public static IntPtr CreateTrayHIcon(bool activeGameMode)
+    public static IntPtr CreateTrayHIcon(bool activeGameMode, int sz = 32)
     {
-        const int sz = 32;
-        byte[] pixels = RenderIconPixels(activeGameMode);
+        byte[] pixels = RenderIconPixels(sz, activeGameMode);
         IntPtr pColorBits = Marshal.AllocHGlobal(pixels.Length);
         IntPtr pMaskBits = Marshal.AllocHGlobal(sz * sz / 8);
         try
@@ -131,7 +149,7 @@ internal static class NativeWindowHelper
 
     public static ImageSource CreateWindowIconSource()
     {
-        IntPtr hIcon = CreateTrayHIcon(false);
+        IntPtr hIcon = CreateTrayHIcon(false, 48);
         try
         {
             return Imaging.CreateBitmapSourceFromHIcon(hIcon, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());

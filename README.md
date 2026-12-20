@@ -7,9 +7,9 @@
 
 - **极致轻量与性能（零子进程轮询）**
   - **GPU 遥测**：进程内直连 `nvml.dll` 读取显卡显存、功耗、温度与负载（不拉起 `nvidia-smi.exe`）
-  - **全机进程显存/内存扫描**：单次 `NtQuerySystemInformation(5)` + 内核 `D3DKMTQueryStatistics(Type=9)`，彻底抛弃高开销的 WMI / PDH
+  - **全机进程显存/内存扫描**：单次 `NtQuerySystemInformation(5)` 读取 `WorkingSetPrivateSize`（与任务管理器专用工作集 1:1 一致，无共享 DLL 重复统计）+ 内核 `D3DKMTQueryStatistics(Type=9)` 独立显存，彻底抛弃高开销的 WMI / PDH
   - **电源方案切换**：直连 `powrprof.dll`，即时切换系统全部电源方案（不拉起 `powercfg.exe`）
-  - **0 MB 显存占用**：强制软件光栅渲染 + 纯 Win32 `Shell_NotifyIconW` 托盘，点击右上角 `×` 销毁主窗口并退至托盘后台（仅右键托盘图标「彻底退出」才关闭程序），彻底不与游戏抢占显存
+  - **0 MB 显存占用与静默开机自启**：强制软件光栅渲染 + 纯 Win32 `Shell_NotifyIconW` 托盘，支持一键开启静默托盘开机自启（`--tray`，管理员模式下自动注册免 UAC 计划任务）；点击右上角 `×` 销毁主窗口并退至托盘后台（仅右键托盘图标「彻底退出」才关闭程序）
 - **双模式进程压制（左右穿梭框）**
   - **游戏压制名单**：仅进入游戏模式时施加 `BelowNormal` 优先级 + Windows 11 效率模式（`EcoQoS`），退出游戏模式自动恢复
   - **日常压制名单**：只要门户运行（含托盘后台）即持续保持压制，定期捕获新生成的子进程并补压，退出游戏模式不解除
@@ -40,10 +40,13 @@ dotnet publish GameModePortal.csproj -c Release -r win-x64 --self-contained fals
 
 ```text
 GameModeApp/
+├── Assets/
+│   └── app.ico                 # 多分辨率原生 Fluent 矢量图标（16~256px）
 ├── Core/
 │   ├── AppConfig.cs            # JSON 配置读写与互斥校验
+│   ├── AutoStartService.cs     # 静默托盘开机自启（管理员免 UAC 计划任务 / HKCU Run）
 │   ├── NvmlMonitor.cs          # nvml.dll 进程内 GPU 遥测
-│   ├── PdhVramMonitor.cs       # NtQuerySystemInformation + D3DKMT 显存/内存扫描
+│   ├── PdhVramMonitor.cs       # NtQuerySystemInformation(WorkingSetPrivateSize) + D3DKMT 扫描
 │   ├── PowerPlanService.cs     # powrprof.dll 电源方案枚举与切换
 │   ├── ProcessThrottler.cs     # BelowNormal + Win11 EcoQoS 压制与恢复
 │   ├── NativeMemoryCleaner.cs  # Windows NT 内核级内存清理
@@ -51,8 +54,8 @@ GameModeApp/
 ├── NativeWindowHelper.cs       # Win11 DWM 主题标题栏/圆角 + 纯矢量托盘图标生成
 ├── ThemeManager.cs             # 5 套深浅主题动态配色引擎（DynamicResource + DWM 联动）
 ├── Win32TrayIcon.cs            # 纯 Win32 Shell_NotifyIconW 托盘宿主
-├── App.xaml / App.xaml.cs      # 单实例控制、--clean-only 无头提权入口、托盘生命周期
-└── MainWindow.xaml / .cs       # Win11 Fluent Dark 响应式双栏 UI
+├── App.xaml / App.xaml.cs      # 单实例控制、--tray / --clean-only 入口、托盘生命周期
+└── MainWindow.xaml / .cs       # Win11 Fluent 响应式双栏 UI
 ```
 
 ## License

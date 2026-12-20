@@ -84,6 +84,7 @@ public partial class MainWindow : Window
         _engine.StatusNotification += OnStatusNotification;
 
         ApplyTelemetry(_engine.SampleNow());
+        _ = SyncAutoStartStateAsync();
         await RefreshProcessesAsync();
         _procTimer.Start();
 
@@ -169,6 +170,56 @@ public partial class MainWindow : Window
         _engine.Config.AutoDetectEnabled = ChkAutoDetect.IsChecked == true;
         _engine.Config.Save();
         ShowToast("偏好已自动保存", isPositive: true);
+    }
+
+    private async Task SyncAutoStartStateAsync()
+    {
+        var st = await Task.Run(AutoStartService.GetStatus);
+        _suppressConfigEvents = true;
+        try
+        {
+            ChkAutoStart.IsChecked = st.Enabled;
+            UpdateAutoStartTooltip(st.Enabled, st.IsElevatedTask);
+        }
+        finally
+        {
+            _suppressConfigEvents = false;
+        }
+    }
+
+    private void UpdateAutoStartTooltip(bool enabled, bool isElevatedTask)
+    {
+        ChkAutoStart.ToolTip = enabled
+            ? (isElevatedTask
+                ? "当前已开启：管理员静默开机自启（计划任务免 UAC，启动直入托盘 0 MB 显存）"
+                : "当前已开启：普通权限静默开机自启（启动直入托盘 0 MB 显存；切至管理员模式重开可免 UAC）")
+            : "随 Windows 开机静默启动至托盘后台（0 MB 显存，自动生效日常压制；管理员模式下开启可免 UAC 弹窗）";
+    }
+
+    private async void ChkAutoStart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressConfigEvents) return;
+        bool wantEnable = ChkAutoStart.IsChecked == true;
+        ChkAutoStart.IsEnabled = false;
+        try
+        {
+            var res = await Task.Run(() => AutoStartService.SetEnabled(wantEnable));
+            _suppressConfigEvents = true;
+            try
+            {
+                ChkAutoStart.IsChecked = res.Enabled;
+                UpdateAutoStartTooltip(res.Enabled, res.IsElevatedTask);
+            }
+            finally
+            {
+                _suppressConfigEvents = false;
+            }
+            ShowToast(res.Message, isPositive: res.Ok);
+        }
+        finally
+        {
+            ChkAutoStart.IsEnabled = true;
+        }
     }
 
     private void OnTelemetryUpdated(TelemetryFrame frame)
